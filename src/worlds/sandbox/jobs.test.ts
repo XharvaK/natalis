@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Receipt, WorldEvent } from "../../contracts.js";
-import { createJobRunner, JOB_CUT_LINE, JOB_LOG_CAP_BYTES, JOB_TAIL_MAX, type JobRunner } from "./jobs.js";
+import { createJobRunner, JOB_CUT_LINE, JOB_KEEP_ENDED, JOB_LOG_CAP_BYTES, JOB_TAIL_MAX, type JobRunner } from "./jobs.js";
 
 class FakeChild extends EventEmitter {
   readonly pid = 5150;
@@ -314,5 +314,59 @@ describe("a job log folder or file made into a link (NB-4)", () => {
     (children[0] as FakeChild | undefined)?.stdout.emit("data", Buffer.from("job output\n"));
     await flushed();
     expect(readFileSync(host, "utf8")).toBe("host words\n");
+  });
+});
+
+describe("ended jobs kept for a check (N-3)", () => {
+  /** Starts one job and ends it at once with the given exit code and output. */
+  async function runAndEnd(code: number, output: string): Promise<string> {
+    const receipt = await start().run({ command: "make", why: "a build" }, {} as never);
+    const child = children[children.length - 1] as FakeChild;
+    child.stdout.emit("data", Buffer.from(output));
+    child.emit("close", code, null);
+    return receipt.data?.["id"] as string;
+  }
+
+  it("keeps only the last JOB_KEEP_ENDED ended jobs, and a check still reads the recent ones", async () => {
+    const total = JOB_KEEP_ENDED + 5;
+    for (let n = 1; n <= total; n += 1) await runAndEnd(n % 3, `job ${n} done\n`);
+    const last = await check().run({ id: `j${total}` }, {} as never);
+    expect(last.ok).toBe(true);
+    expect(last.data).toMatchObject({ id: `j${total}`, running: false, exitCode: total % 3, tail: `job ${total} done\n` });
+    const oldestKept = await check().run({ id: `j${total - JOB_KEEP_ENDED + 1}` }, {} as never);
+    expect(oldestKept.ok).toBe(true);
+    for (let n = 1; n <= total - JOB_KEEP_ENDED; n += 1) {
+      const gone = await check().run({ id: `j${n}` }, {} as never);
+      expect(gone.refused?.code).toBe("not_found");
+    }
+  });
+
+  it("says a forgotten job ended earlier and where its log was, and lists only the jobs it keeps", async () => {
+    for (let n = 1; n <= JOB_KEEP_ENDED + 1; n += 1) await runAndEnd(0, "ok\n");
+    const gone = await check().run({ id: "j1" }, {} as never);
+    expect(gone.refused?.code).toBe("not_found");
+    expect(gone.summary).toContain("Job j1 ended earlier and is no longer kept.");
+    expect(gone.summary).toContain("/home/lar/.natalis-jobs/j1.log");
+    const listed = (await check().run({ id: "j999" }, {} as never)).summary;
+    expect(listed).toContain("There is no job j999.");
+    expect(listed).not.toMatch(/\bj1\b/);
+    expect(listed).toContain(`j${JOB_KEEP_ENDED + 1}`);
+  });
+
+  it("never forgets a running job, however many end after it", async () => {
+    await start().run({ command: "sleep 999", why: "a crawl" }, {} as never);
+    for (let n = 0; n < JOB_KEEP_ENDED + 5; n += 1) await runAndEnd(0, "ok\n");
+    const crawl = await check().run({ id: "j1" }, {} as never);
+    expect(crawl.ok).toBe(true);
+    expect(crawl.data?.["running"]).toBe(true);
+    (children[0] as FakeChild).emit("close", 0, null);
+    expect((await check().run({ id: "j1" }, {} as never)).data?.["running"]).toBe(false);
+  });
+
+  it("still answers an id never given with the plain not_found", async () => {
+    await runAndEnd(0, "ok\n");
+    const none = await check().run({ id: "j7" }, {} as never);
+    expect(none.refused?.code).toBe("not_found");
+    expect(none.summary).toBe("There is no job j7. The jobs are j1.");
   });
 });

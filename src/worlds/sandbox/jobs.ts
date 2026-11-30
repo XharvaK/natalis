@@ -22,6 +22,8 @@ export const JOB_TAIL_DEFAULT = 2_000;
 export const JOB_TAIL_MAX = 20_000;
 /** Characters of the log the end event carries. */
 export const JOB_EVENT_TAIL_CHARS = 1_000;
+/** Ended jobs the runner keeps for check_job; past this many, the oldest ended one is forgotten (N-3). */
+export const JOB_KEEP_ENDED = 20;
 /** How long the world waits for its jobs to die when it stops. */
 export const JOB_STOP_WAIT_MS = 5_000;
 /** After SIGTERM, how long a job gets before the whole group is killed. Matches the run tool's grace. */
