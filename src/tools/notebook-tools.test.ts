@@ -249,6 +249,18 @@ describe("trash_note", () => {
     expect(await run("trash_note", { path: "nope.md", why: "x" })).toMatchObject({ ok: false, refused: { code: "not_found" } });
     expect(await run("trash_note", { path: "people/mara.md" })).toMatchObject({ ok: false, refused: { code: "bad_arguments" } });
   });
+
+  it("refuses to trash the fixed-place self notes", async () => {
+    const { run, notebook } = await fixture();
+    await notebook.write("self/character.md", "# Character\n", "fixture", "test");
+    await notebook.write("self/life.md", "# Life\n", "fixture", "test");
+
+    for (const path of ["self/character.md", "self/life.md", "./self/character.md", "SELF/Life.md"]) {
+      expect(await run("trash_note", { path, why: "x" })).toMatchObject({ ok: false, refused: { code: "fixed_place" } });
+    }
+    expect(notebook.read("self/character.md")).toBe("# Character\n");
+    expect(notebook.read("self/life.md")).toBe("# Life\n");
+  });
 });
 
 describe("recall", () => {

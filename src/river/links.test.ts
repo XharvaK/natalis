@@ -109,3 +109,39 @@ describe("recent", () => {
     expect(links.recent(false, 10)).toEqual([]);
   });
 });
+
+describe("repairRename into private/", () => {
+  it("makes a link private when its source is renamed into private/", () => {
+    addLink({ from: "notes/a.md", to: "notes/b.md", atMs: NOW });
+
+    links.repairRename("notes/a.md", "private/secret.md");
+
+    expect(links.recent(false, 10)).toEqual([]);
+    expect(links.forNote("notes/b.md", false)).toEqual([]);
+    const hidden = links.recent(true, 10);
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]).toMatchObject({ from: "private/secret.md", to: "notes/b.md", private: true });
+  });
+
+  it("makes a link private when its target is renamed into private/", () => {
+    addLink({ from: "notes/a.md", to: "notes/b.md", atMs: NOW });
+
+    links.repairRename("notes/b.md", "private/b.md");
+
+    expect(links.recent(false, 10)).toEqual([]);
+    expect(links.forNote("notes/a.md", false)).toEqual([]);
+    const hidden = links.recent(true, 10);
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]).toMatchObject({ from: "notes/a.md", to: "private/b.md", private: true });
+  });
+
+  it("keeps a link public when renamed between public paths", () => {
+    addLink({ from: "notes/a.md", to: "notes/b.md", atMs: NOW });
+
+    links.repairRename("notes/a.md", "notes/c.md");
+
+    const found = links.recent(false, 10);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ from: "notes/c.md", to: "notes/b.md", private: false });
+  });
+});

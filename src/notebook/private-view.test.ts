@@ -98,4 +98,37 @@ describe("withoutPrivate over a real notebook (B-1)", () => {
     expect(nb.read("notes/privateer.md")).toBeNull();
     expect(nb.read("private/kept.md")).toContain("open words");
   });
+
+  it("hides a trashed private note from list, search, read and line times", async () => {
+    await nb.remove("private/diary.md", "Retire it", "body");
+    const trashPath = nb.list().map((entry) => entry.path).find((p) => p.startsWith("trash/") && p.includes("/private/"));
+    expect(trashPath).toBeDefined();
+    if (trashPath === undefined) throw new Error("the trashed private note was not listed");
+
+    const view = withoutPrivate(nb);
+    expect(view.list().some((entry) => entry.path.includes("private/diary"))).toBe(false);
+    expect(view.list("trash").some((entry) => entry.path.includes("private/diary"))).toBe(false);
+    expect(view.search("close words").some((hit) => hit.path.includes("private/"))).toBe(false);
+    expect(view.read(trashPath)).toBeNull();
+    if (view.lineTimes) expect(view.lineTimes(trashPath)).toBeNull();
+    expect(nb.read(trashPath)).toContain("Dear diary");
+  });
+
+  it("refuses to trash a private note from a view that cannot see it", async () => {
+    const view = withoutPrivate(nb);
+
+    for (const p of ["private/diary.md", "./private/diary.md"]) {
+      await expect(view.remove(p, "Retire it", "body")).rejects.toMatchObject({ kind: "not_found" });
+    }
+    expect(nb.read("private/diary.md")).toContain("Dear diary");
+  });
+
+  it("still lets a view trash a public note", async () => {
+    const view = withoutPrivate(nb);
+
+    await view.remove("notes/privateer.md", "Retire it", "body");
+
+    expect(nb.read("notes/privateer.md")).toBeNull();
+    expect(view.list().some((entry) => entry.path.startsWith("trash/") && entry.path.endsWith("notes/privateer.md"))).toBe(true);
+  });
 });
