@@ -1,5 +1,5 @@
 import { whenText } from "../../entity/when.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageFlags } from "discord.js";
@@ -1073,6 +1073,49 @@ describe("refs saved in the background", () => {
       refs: Record<string, [string, string]>;
     };
     expect(stored.refs.m1).toEqual([GENERAL, MSG_MARA]);
+  });
+
+  it("keeps running when a background save fails, keeps the refs pending and saves them on a later try (NB-5)", async () => {
+    // A file where the refs folder should be, so every write fails the way a full or read-only disk does.
+    const blocked = join(dir, "blocked");
+    writeFileSync(blocked, "not a folder");
+    const refsPath = join(blocked, "discord.refs.json");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { world, fake } = await startWorld({ refsPath });
+      fake.history.push(incoming({ id: MSG_MARA, author: MARA_AUTHOR, content: "keep me" }));
+      await toolNamed(world, "read_history").run({ place: "discord:room:general", limit: 1 });
+      let thrown: unknown;
+      try {
+        await vi.advanceTimersByTimeAsync(1_000);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeUndefined();
+      expect(quiet).toHaveBeenCalled();
+
+      rmSync(blocked);
+      mkdirSync(blocked);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const stored = JSON.parse(readFileSync(refsPath, "utf8")) as { refs: Record<string, [string, string]> };
+      expect(stored.refs.m1).toEqual([GENERAL, MSG_MARA]);
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+
+  it("still logs out when the save at stop fails (NB-5)", async () => {
+    const blocked = join(dir, "blocked");
+    writeFileSync(blocked, "not a folder");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { world, fake } = await startWorld({ refsPath: join(blocked, "discord.refs.json") });
+      fake.deliver(incoming({ id: MSG_MARA, author: MARA_AUTHOR, content: "keep me" }));
+      await expect(world.stop()).resolves.toBeUndefined();
+      expect(fake.logouts).toBe(1);
+    } finally {
+      quiet.mockRestore();
+    }
   });
 
   it("leaves a gap of a thousand numbers across a restart", async () => {
