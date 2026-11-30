@@ -3,12 +3,13 @@
 // and what to do with the output are the Lar's own judgment.
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
 import { type HostAddresses, sharedHostAddresses } from "../host-addresses.js";
 import type { Receipt, Tool, ToolContext, World, WorldBody, WorldEvent } from "../../contracts.js";
 import { outwardHoldWords } from "../../entity/privacy.js";
 import { PICTURE_BYTES_MAX, sniffPicture } from "../../media/shelf.js";
+import { readHomeFile } from "../../fsutil/home-file.js";
 import { BODY_MOUNT, bodyRefusal, defaultBodyRoot } from "./body.js";
 import { buildBwrapArgs, SANDBOX_HOME } from "./bwrap.js";
 import { SANDBOX_DEFAULT_MAX_BACKGROUND_JOBS, SANDBOX_DEFAULT_MAX_JOB_MINUTES, SANDBOX_DEFAULT_NETWORK, type SandboxSettings } from "./config.js";
@@ -153,11 +154,6 @@ export function formatBytes(bytes: number): string {
 
 function refusal(code: string, summary: string, reason: string): Receipt {
   return { ok: false, summary, refused: { code, reason } };
-}
-
-/** True when `path` is the home itself or a file inside it, by their real paths. */
-function insideHome(path: string, home: string): boolean {
-  return path === home || path.startsWith(home + sep);
 }
 
 /**
@@ -509,41 +505,30 @@ export function createSandboxWorld(options: SandboxWorldOptions): World {
       );
     }
     const target = join(homeDir, ...segments);
-    let found: ReturnType<typeof lstatSync>;
-    try {
-      found = lstatSync(target);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as NodeJS.ErrnoException).code === "ENOTDIR") {
-        return refusal("not_found", `${display} is not there.`, "No file is at that path.");
-      }
-      return refusal("not_found", `${display} could not be read.`, errorText(err));
-    }
-    if (!found.isFile()) {
-      return refusal("not_a_file", `${display} is not a regular file.`, found.isSymbolicLink() ? "It is a link." : "It is not a regular file.");
-    }
-    let real: string;
     let homeReal: string;
     try {
       homeReal = realpathSync(homeDir);
-      real = realpathSync(target);
     } catch (err) {
       return refusal("not_found", `${display} could not be read.`, errorText(err));
     }
-    if (!insideHome(real, homeReal)) {
-      return refusal("not_a_file", `${display} is not inside your home folder.`, "Its real path lies outside the home folder.");
+    // NB-3: one open without following a link, and every check on the open file, so a background job that swaps the
+    // picture for a link, or grows it, after the checks cannot change what goes on the shelf.
+    const read = readHomeFile(homeReal, target, PICTURE_BYTES_MAX);
+    if (!read.ok) {
+      switch (read.why) {
+        case "missing":
+          return refusal("not_found", `${display} is not there.`, "No file is at that path.");
+        case "link":
+          return refusal("not_a_file", `${display} is not a regular file.`, "It is a link.");
+        case "not_a_file":
+          return refusal("not_a_file", `${display} is not a regular file.`, "It is not a regular file.");
+        case "outside":
+          return refusal("not_a_file", `${display} is not inside your home folder.`, "Its real path lies outside the home folder.");
+        case "too_large":
+          return refusal("too_big", `${display} is ${formatBytes(read.size)}; a picture can be at most 8 MiB.`, "The file is larger than 8 MiB.");
+      }
     }
-    if (found.size > PICTURE_BYTES_MAX) {
-      return refusal("too_big", `${display} is ${formatBytes(found.size)}; a picture can be at most 8 MiB.`, "The file is larger than 8 MiB.");
-    }
-    let bytes: Buffer;
-    try {
-      bytes = readFileSync(real);
-    } catch (err) {
-      return refusal("not_found", `${display} could not be read.`, errorText(err));
-    }
-    if (bytes.length > PICTURE_BYTES_MAX) {
-      return refusal("too_big", `${display} is ${formatBytes(bytes.length)}; a picture can be at most 8 MiB.`, "The file is larger than 8 MiB.");
-    }
+    const { bytes, real } = read;
     if (sniffPicture(bytes) === undefined) {
       return refusal("not_a_picture", `${display} is not a PNG, JPEG, GIF or WebP picture.`, "Its bytes are not one of the four picture types.");
     }

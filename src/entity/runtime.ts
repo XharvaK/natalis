@@ -16,7 +16,8 @@ import { CLI_WORLD_ID } from "../worlds/cli.js";
 import { createEventBus, observeRiver, type EventType, type Hook } from "../river/events.js";
 import { purposeOf, type Purpose } from "../river/purpose.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readHomeFile } from "../fsutil/home-file.js";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { assembleSystem, droppedNote, eventWakePhrase, formatDuration, itemsText, layoutRequest, timeFacts, type Assembled, type LayoutPart, type SectionItems } from "../context/index.js";
 import { addTokens, runTurnWithMessages, type InFlightTool } from "../loop/index.js";
@@ -4561,43 +4562,32 @@ class Runtime implements Entity {
       const parts = withoutMount.split(/[\\/]/);
       if (withoutMount === "" || isAbsolute(withoutMount) || parts.some((part) => part === "..")) return notAFile(shown);
       const candidate = join(homeReal, withoutMount);
-      let item;
-      try {
-        item = lstatSync(candidate);
-      } catch {
-        return notAFile(shown);
-      }
-      if (item.isSymbolicLink()) return notAFile(shown);
-      let real: string;
-      try {
-        real = realpathSync(candidate);
-      } catch {
-        return notAFile(shown);
-      }
-      const inside = relative(homeReal, real);
-      if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return notAFile(shown);
-      const stats = statSync(real);
-      if (!stats.isFile()) return notAFile(shown);
-      const name = basename(real);
+      const name = basename(candidate);
       if (isEnvFileName(name)) {
         return {
           ok: false,
           receipt: refuse("bad_arguments", `${shown} looks like a file of secrets; it stays home.`, "an env file is not sent"),
         };
       }
-      if (stats.size > SAY_FILE_BYTES_MAX) {
-        return {
-          ok: false,
-          receipt: refuse("file_too_large", `${shown} is larger than 8 MiB, so nothing was sent.`, "the file is too large for a say"),
-        };
+      // NB-3: one open without following a link, and every check on the open file, so a swap or a growth made by a
+      // background job after the checks cannot change the bytes that are sent.
+      const read = readHomeFile(homeReal, candidate, SAY_FILE_BYTES_MAX);
+      if (!read.ok) {
+        if (read.why === "too_large") {
+          return {
+            ok: false,
+            receipt: refuse("file_too_large", `${shown} is larger than 8 MiB, so nothing was sent.`, "the file is too large for a say"),
+          };
+        }
+        return notAFile(shown);
       }
-      const bytes = readFileSync(real);
+      const { bytes, real } = read;
       const text = bytes.subarray(0, SAY_FILE_SNIFF_BYTES).includes(0) ? undefined : bytes.toString("utf8");
       found.push({
         // The exact bytes that were checked go with the say: a background job could change the file before it is sent.
         file: { path: real, name, mime: sayFileMime(name), bytes },
         relative: withoutMount.replace(/\\/g, "/"),
-        bytes: stats.size,
+        bytes: bytes.length,
         ...(text === undefined ? {} : { text }),
       });
     }
