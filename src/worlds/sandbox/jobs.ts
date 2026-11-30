@@ -122,6 +122,8 @@ function minutesSoFar(ms: number): number {
 export function createJobRunner(options: JobRunnerOptions): JobRunner {
   const logDir = join(options.homeDir, JOB_LOG_FOLDER);
   const jobs = new Map<string, Job>();
+  /** Ids of the ended jobs still kept, the one that ended longest ago first. */
+  const endedOrder: string[] = [];
   let counter = 0;
 
   const liveJobs = (): Job[] => [...jobs.values()].filter((job) => !job.ended);
@@ -130,6 +132,34 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
     const ids = [...jobs.keys()];
     return ids.length === 0 ? "No background job has run." : `The jobs are ${ids.join(", ")}.`;
   };
+
+  /**
+   * N-3: forgets the jobs that ended longest ago once more than JOB_KEEP_ENDED have ended, so a world that runs for
+   * months does not keep every job's tail. The order is the order of ending, so a job that just ended is always kept,
+   * even when it started before the others. Running jobs are never in the list, so they are never forgotten.
+   */
+  function forgetOldEnded(job: Job): void {
+    // A job from before a reset that ends late is not in the map, and its id may now belong to a new job.
+    if (jobs.get(job.id) !== job) return;
+    endedOrder.push(job.id);
+    while (endedOrder.length > JOB_KEEP_ENDED) {
+      const oldest = endedOrder.shift();
+      if (oldest !== undefined) jobs.delete(oldest);
+    }
+  }
+
+  /** The not_found reply for an id the runner does not hold: one it gave and forgot, or one it never gave. */
+  function unknownJob(id: string): Receipt {
+    const match = /^j([1-9][0-9]*)$/.exec(id);
+    if (match !== null && Number(match[1]) <= counter) {
+      return refusal(
+        "not_found",
+        `Job ${id} ended earlier and is no longer kept. Its log was ${SANDBOX_HOME}/${JOB_LOG_FOLDER}/${id}.log. ${knownIds()}`,
+        "The job ended and was forgotten.",
+      );
+    }
+    return refusal("not_found", `There is no job ${id}. ${knownIds()}`, "No job has that id.");
+  }
 
   /** Adds what was written to the log to the in-memory tail, keeping only the last JOB_TAIL_MAX characters. */
   function keepTail(job: Job, text: string): void {
@@ -203,6 +233,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
     emitEnd(job);
     job.stream.end();
     job.settle();
+    forgetOldEnded(job);
   }
 
   /** Kills a job's process group the way the run tool does at its timeout: SIGTERM, then SIGKILL. */
@@ -405,9 +436,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
       return refusal("bad_arguments", "tail_bytes must be a positive number of characters.", "The tail size is not a positive number.");
     }
     const job = jobs.get(id.trim());
-    if (job === undefined) {
-      return refusal("not_found", `There is no job ${id.trim()}. ${knownIds()}`, "No job has that id.");
-    }
+    if (job === undefined) return unknownJob(id.trim());
     const count = Math.min(Math.floor(requested ?? JOB_TAIL_DEFAULT), JOB_TAIL_MAX);
     const seconds = Number(((options.nowMs() - job.startedMs) / 1000).toFixed(1));
     const running = !job.ended;
@@ -432,9 +461,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
       return refusal("bad_arguments", "why must be a few words saying why you stop it.", "The why is missing or is not text.");
     }
     const job = jobs.get(id.trim());
-    if (job === undefined) {
-      return refusal("not_found", `There is no job ${id.trim()}. ${knownIds()}`, "No job has that id.");
-    }
+    if (job === undefined) return unknownJob(id.trim());
     if (job.ended) {
       return refusal("not_running", `Job ${job.id} has already ended.`, "The job is not running.");
     }
@@ -515,6 +542,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
   return {
     reset() {
       jobs.clear();
+      endedOrder.length = 0;
       counter = 0;
     },
 
