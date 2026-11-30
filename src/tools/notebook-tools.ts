@@ -287,9 +287,11 @@ const trashNote = (links: LinkStore | undefined): Tool => ({
     if (!path.ok) return path.receipt;
     const held = protectedRefusal(path.value);
     if (held !== undefined) return held;
+    const note = notebookPathOf(path.value) ?? path.value;
+    const fixed = fixedPlaceRefusal(note, "moved to the trash");
+    if (fixed !== undefined) return fixed;
     const why = requireText(args, "why", "The reason");
     if (!why.ok) return why.receipt;
-    const note = notebookPathOf(path.value) ?? path.value;
     return guarded(async () => {
       await context.notebook.remove(note, why.value, authorOf(context));
       // A retired note keeps no authority: every saved link to or from it goes with it (U10).
@@ -328,13 +330,8 @@ const renameNote = (links: LinkStore | undefined): Tool => ({
     const from = notebookPathOf(path.value) ?? path.value;
     const target = notebookPathOf(to.value) ?? to.value;
     for (const note of [from, target]) {
-      if (FIXED_PLACE_NOTES.has(note.toLowerCase())) {
-        return refuse(
-          "fixed_place",
-          `${note} stays where it is, because the body reads it there. Edit it in place.`,
-          `${note} cannot be renamed or replaced by a rename.`,
-        );
-      }
+      const fixed = fixedPlaceRefusal(note, "renamed or replaced by a rename");
+      if (fixed !== undefined) return fixed;
       if (note === "trash" || note.startsWith("trash/")) {
         return refuse(
           "bad_arguments",
@@ -615,6 +612,16 @@ export function nearbyNotes(notebook: Notebook, path: string, text: string): str
 /** Notes the body reads at a fixed path every turn. A rename may not move them away or put another note in their place
  * (that would also skip the size cap on self/character.md). */
 const FIXED_PLACE_NOTES: ReadonlySet<string> = new Set(["self/character.md", "self/life.md"]);
+
+/** The refusal for a note the body reads at a fixed place, or undefined when the note may move. */
+function fixedPlaceRefusal(note: string, verb: string): Receipt | undefined {
+  if (!FIXED_PLACE_NOTES.has(note.toLowerCase())) return undefined;
+  return refuse(
+    "fixed_place",
+    `${note} stays where it is, because the body reads it there. Edit it in place.`,
+    `${note} cannot be ${verb}.`,
+  );
+}
 
 export const CORE_NOTE_CAPS: Readonly<Record<string, number>> = { "self/character.md": 8000 };
 

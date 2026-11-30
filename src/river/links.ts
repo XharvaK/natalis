@@ -5,6 +5,7 @@
 // every link to or from it, and a forget rename repairs or drops the links that named the old path.
 
 import { DatabaseSync } from "node:sqlite";
+import { isPrivatePath } from "../notebook/private-view.js";
 import type { DerivedStore } from "./derived.js";
 
 export const LINKS_TABLE = "links";
@@ -218,7 +219,11 @@ export function openLinks(riverPath: string): LinkStore {
           `SELECT 1 AS one FROM ${LINKS_TABLE}
            WHERE forgotten = 0 AND id <> ? AND from_note = ? AND to_note = ? AND relation = ? LIMIT 1`,
         );
-        const repoint = db.prepare(`UPDATE ${LINKS_TABLE} SET from_note = ?, to_note = ? WHERE id = ?`);
+        const repoint = db.prepare(
+          `UPDATE ${LINKS_TABLE}
+           SET from_note = ?, to_note = ?, private = CASE WHEN ? = 1 THEN 1 ELSE private END
+           WHERE id = ?`,
+        );
         let repaired = 0;
         let dropped = 0;
         for (const row of named) {
@@ -230,7 +235,9 @@ export function openLinks(riverPath: string): LinkStore {
             dropped += 1;
             continue;
           }
-          repoint.run(nextFrom, nextTo, row.id);
+          // A link to a private note is private: a repoint into private/ must never leave it in the open.
+          const nowPrivate = isPrivatePath(nextFrom) || isPrivatePath(nextTo);
+          repoint.run(nextFrom, nextTo, nowPrivate ? 1 : 0, row.id);
           repaired += 1;
         }
         return { repaired, dropped };
