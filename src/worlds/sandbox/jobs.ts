@@ -2,7 +2,7 @@
 // its output in a log under the Lar's home, stops it at its ceiling, and tells the Lar's own thread when it ends. What
 // to start and what the output means are the Lar's own judgment.
 
-import { createWriteStream, mkdirSync, writeFileSync, type WriteStream } from "node:fs";
+import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, type WriteStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { join } from "node:path";
@@ -218,6 +218,63 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
     job.timers.push(setTimeout(() => finish(job), KILL_GRACE_MS + STDIO_GRACE_MS));
   }
 
+  /**
+   * NB-4: opens a new log file in the home's job folder and gives its descriptor. The folder must be a plain folder
+   * (made when missing), opened once without following a link and checked to be the one inside the real home; the
+   * file is made fresh through that open folder, never through a link. An old file of the same name is removed first.
+   * A refusal comes back as its receipt.
+   */
+  function openLog(name: string): number | Receipt {
+    const refused = (reason: string): Receipt =>
+      refusal("home_unavailable", `${JOB_LOG_FOLDER} in your home is not a plain folder, so the job did not start.`, reason);
+    try {
+      let found: ReturnType<typeof lstatSync> | undefined;
+      try {
+        found = lstatSync(logDir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+      if (found === undefined) mkdirSync(logDir, { mode: 0o700 });
+      else if (found.isSymbolicLink() || !found.isDirectory()) return refused("The job folder is a link or not a folder.");
+    } catch (err) {
+      return refusal("home_unavailable", "Your home folder could not be made, so the job did not start.", errorText(err));
+    }
+    // Windows cannot open a folder; the sandbox never runs there, and the lstat above is the check left.
+    let dirFd: number | undefined;
+    if (process.platform !== "win32") {
+      try {
+        dirFd = openSync(logDir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0));
+      } catch (err) {
+        return refused(errorText(err));
+      }
+    }
+    try {
+      if (dirFd !== undefined) {
+        const openedDir = fstatSync(dirFd);
+        const expected = lstatSync(join(realpathSync(options.homeDir), JOB_LOG_FOLDER));
+        if (!expected.isDirectory() || expected.dev !== openedDir.dev || expected.ino !== openedDir.ino) {
+          return refused("The job folder leads somewhere else.");
+        }
+      }
+      const base = process.platform === "linux" && dirFd !== undefined ? `/proc/self/fd/${dirFd}` : logDir;
+      try {
+        unlinkSync(`${base}/${name}`);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+      const fd = openSync(
+        `${base}/${name}`,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+      return fd;
+    } catch (err) {
+      return refusal("home_unavailable", "The job's log file could not be made, so the job did not start.", errorText(err));
+    } finally {
+      if (dirFd !== undefined) closeSync(dirFd);
+    }
+  }
+
   function startJob(args: Record<string, unknown>): Receipt {
     if (!options.ready()) {
       return refusal("not_ready", "The sandbox is not running, so the job did not start.", "The sandbox world is not started on this host.");
@@ -253,20 +310,16 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
     if ("refused" in built) return built.refused;
     try {
       mkdirSync(options.homeDir, { recursive: true, mode: 0o700 });
-      mkdirSync(logDir, { recursive: true, mode: 0o700 });
     } catch (err) {
       return refusal("home_unavailable", "Your home folder could not be made, so the job did not start.", errorText(err));
     }
     const id = `j${counter + 1}`;
-    const logPath = join(logDir, `${id}.log`);
     const sandboxLog = `${SANDBOX_HOME}/${JOB_LOG_FOLDER}/${id}.log`;
     // The file is made before the receipt, so the path the Lar is given is there the moment it is given.
-    try {
-      writeFileSync(logPath, "", { mode: 0o600 });
-    } catch (err) {
-      return refusal("home_unavailable", "The job's log file could not be made, so the job did not start.", errorText(err));
-    }
-    const stream: WriteStream = createWriteStream(logPath, { flags: "a", mode: 0o600 });
+    const logFd = openLog(`${id}.log`);
+    if (typeof logFd !== "number") return logFd;
+    const logPath = join(logDir, `${id}.log`);
+    const stream: WriteStream = createWriteStream(logPath, { fd: logFd, autoClose: true });
     // A log that cannot be written still ends the job normally: the receipt names the file and the event says what came.
     stream.on("error", () => undefined);
     let child: ChildProcess;
