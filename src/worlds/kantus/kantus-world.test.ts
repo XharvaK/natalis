@@ -213,6 +213,76 @@ describe("saying something in the studio", () => {
     expect(outbox().messages.map((message) => message["text"])).toEqual(["Hold the Rhodes until I am back."]);
   });
 
+  /** A say handler that holds the first say until the test lets it go, and takes every say after it. */
+  function holdFirstSay(link: FakeLink): { release: () => void; held: Promise<void> } {
+    let release: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    link.handlers.set("say", async () => {
+      if (first) {
+        first = false;
+        reached();
+        await gate;
+      }
+      return { ok: true, data: {} };
+    });
+    return { release, held };
+  }
+
+  const sayTexts = (link: FakeLink): unknown[] => link.sent.filter((item) => item.channel === "say").map((item) => item.payload["text"]);
+
+  it("never loses words queued while a flush is sending (NB-6)", async () => {
+    const { world, link } = await started();
+    link.statusValue = { attached: false };
+    await world.say(KANTUS_PLACE, "First.");
+    await world.say(KANTUS_PLACE, "Second.");
+    link.statusValue = { attached: true, mode: "RW", project: "Late Night Funk", transport: "idle" };
+    const { release, held } = holdFirstSay(link);
+    const flush = world.flushOutbox();
+    await held;
+    link.statusValue = { attached: false };
+    expect(await world.say(KANTUS_PLACE, "Third, said during the flush.")).toMatchObject({ ok: true, data: { queued: true } });
+    release();
+    await flush;
+    const reached = [...sayTexts(link), ...outbox().messages.map((message) => message["text"])];
+    expect(reached).toContain("Third, said during the flush.");
+  });
+
+  it("never sends or brings back words forgotten while a flush is sending (NB-6)", async () => {
+    const { world, link } = await started();
+    link.statusValue = { attached: false };
+    await world.say(KANTUS_PLACE, "First.");
+    await world.say(KANTUS_PLACE, "The lantern plan.");
+    link.statusValue = { attached: true, mode: "RW", project: "Late Night Funk", transport: "idle" };
+    const { release, held } = holdFirstSay(link);
+    const flush = world.flushOutbox();
+    await held;
+    expect(world.forget(["lantern"])).toBe(1);
+    release();
+    await flush;
+    expect(sayTexts(link)).not.toContain("The lantern plan.");
+    expect(outbox().messages.map((message) => message["text"])).not.toContain("The lantern plan.");
+  });
+
+  it("queues a new say behind older words the studio has not taken yet, so it never overtakes them (NB-6)", async () => {
+    const { world, link } = await started();
+    link.statusValue = { attached: false };
+    await world.say(KANTUS_PLACE, "Older.");
+    link.statusValue = { attached: true, mode: "RW", project: "Late Night Funk", transport: "idle" };
+    link.handlers.set("say", (payload) =>
+      payload["text"] === "Older." ? { ok: false, code: "studio_busy", reason: "not now" } : { ok: true, data: {} },
+    );
+    const receipt = await world.say(KANTUS_PLACE, "Newer.");
+    expect(receipt).toMatchObject({ ok: true, data: { queued: true } });
+    expect(outbox().messages.map((message) => message["text"])).toEqual(["Older.", "Newer."]);
+  });
+
   it("refuses to send before it starts", async () => {
     const world = createKantusWorld({ dir, token: STUDIO_TOKEN, nowMs: () => NOW });
     expect(await world.say(KANTUS_PLACE, "Hello.")).toMatchObject({ ok: false, refused: { code: "not_running" } });
