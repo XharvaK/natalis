@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -289,5 +289,30 @@ describe("the home folder", () => {
     rmSync(join(dir, "home"), { recursive: true, force: true });
     expect((await start().run({ command: "a", why: "one" }, {} as never)).ok).toBe(true);
     expect(existsSync(join(dir, "home", ".natalis-jobs"))).toBe(true);
+  });
+});
+
+describe("a job log folder or file made into a link (NB-4)", () => {
+  it.skipIf(process.platform === "win32")("refuses the job when .natalis-jobs is a link out of the home, and writes nothing there", async () => {
+    const outside = join(dir, "outside");
+    mkdirSync(outside);
+    mkdirSync(join(dir, "home"), { recursive: true });
+    symlinkSync(outside, join(dir, "home", ".natalis-jobs"));
+    const receipt = await start().run({ command: "make", why: "a build" }, {} as never);
+    expect(receipt.ok).toBe(false);
+    expect(receipt.refused?.code).toBe("home_unavailable");
+    expect(children).toHaveLength(0);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("never truncates or writes a host file through a jN.log link made ahead of the job", async () => {
+    const host = join(dir, "host.txt");
+    writeFileSync(host, "host words\n");
+    mkdirSync(join(dir, "home", ".natalis-jobs"), { recursive: true });
+    symlinkSync(host, join(dir, "home", ".natalis-jobs", "j1.log"));
+    await start().run({ command: "make", why: "a build" }, {} as never);
+    (children[0] as FakeChild | undefined)?.stdout.emit("data", Buffer.from("job output\n"));
+    await flushed();
+    expect(readFileSync(host, "utf8")).toBe("host words\n");
   });
 });
