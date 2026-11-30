@@ -248,6 +248,8 @@ const TYPING_FRESH_MS = 10_000;
 const TYPING_HOLD_MS = 4_000;
 /** New refs are written once, this long after the first of them. */
 const REFS_SAVE_DELAY_MS = 1_000;
+/** After a refs save failed, how long until the next try. */
+const REFS_RETRY_DELAY_MS = 30_000;
 /** Numbers left unused across a restart, so a ref already shown is never given to another message. */
 const REFS_SEQ_GAP = 1_000;
 /** How often "typing" is shown again while her turn runs. */
@@ -353,12 +355,15 @@ export function createDiscordWorld(options: DiscordWorldOptions): World {
   }
   let refsDirty = false;
   let refsTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Writes the refs file. NB-5: a failed write (a full disk, a lost permission) is logged and never thrown, the refs
+   * stay pending, and another try is set for a little later; the world keeps running either way.
+   */
   function saveRefs(): void {
     if (refsTimer !== null) {
       clearTimeout(refsTimer);
       refsTimer = null;
     }
-    refsDirty = false;
     while (messageRefs.size > MAX_KEPT_REFS) {
       const oldest = messageRefs.keys().next().value as string;
       const target = messageRefs.get(oldest)!;
@@ -367,15 +372,25 @@ export function createDiscordWorld(options: DiscordWorldOptions): World {
     }
     const refs: Record<string, [string, string]> = {};
     for (const [ref, target] of messageRefs) refs[ref] = [target.channelId, target.messageId];
-    writeJsonAtomic(refsPath, { version: 1, seq: messageSeq, refs });
+    try {
+      writeJsonAtomic(refsPath, { version: 1, seq: messageSeq, refs });
+      refsDirty = false;
+    } catch (error) {
+      refsDirty = true;
+      logDropped("the message refs could not be saved; trying again later", error);
+      if (status !== "stopped") armRefsSave(REFS_RETRY_DELAY_MS);
+    }
   }
-  function scheduleRefsSave(): void {
-    refsDirty = true;
+  function armRefsSave(delayMs: number): void {
     if (refsTimer !== null) return;
     refsTimer = setTimeout(() => {
       refsTimer = null;
       saveRefs();
-    }, REFS_SAVE_DELAY_MS);
+    }, delayMs);
+  }
+  function scheduleRefsSave(): void {
+    refsDirty = true;
+    armRefsSave(REFS_SAVE_DELAY_MS);
   }
   const attachmentUrls = new Map<string, string>();
   const attachmentHandles = new Map<string, string>();
