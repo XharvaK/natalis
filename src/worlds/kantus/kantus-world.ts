@@ -203,6 +203,15 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
     return { name: file["name"], mime: file["mime"], base64: file["base64"] };
   }
 
+  /** True when words still wait in the outbox. A damaged outbox counts as empty here; queueSay names the damage. */
+  function outboxWaiting(): boolean {
+    try {
+      return readOutbox().length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   function writeOutbox(messages: readonly QueuedSay[]): void {
     writeFileAtomic(outboxPath, JSON.stringify({ version: OUTBOX_VERSION, messages }, null, 2), { mkdir: true });
   }
@@ -251,29 +260,36 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
     };
   }
 
-  /** Sends what waited in the outbox, oldest first, and stops at the first word the studio does not take. */
+  /**
+   * Sends what waited in the outbox, oldest first, and stops at the first word the studio does not take or when the
+   * studio detaches. NB-6: the outbox is read again before each send and after it, and only the id just sent is
+   * removed. queueSay and forget change the file without waiting, so words queued during a send stay queued, and words
+   * forgotten during it are never sent or written back.
+   */
   async function flushOnce(): Promise<number> {
-    if (!statusNow().attached) return 0;
-    let pending: QueuedSay[];
-    try {
-      pending = readOutbox();
-    } catch (error) {
-      console.error(`[kantus] ${messageOf(error)}`);
-      return 0;
-    }
     let sent = 0;
-    const left: QueuedSay[] = [];
-    for (const message of pending) {
-      if (left.length > 0) {
-        left.push(message);
-        continue;
+    for (;;) {
+      if (!statusNow().attached) return sent;
+      let next: QueuedSay | undefined;
+      try {
+        next = readOutbox()[0];
+      } catch (error) {
+        console.error(`[kantus] ${messageOf(error)}`);
+        return sent;
       }
-      const reply = await rpc(SAY_CHANNEL, sayPayload(message));
-      if (reply.ok) sent += 1;
-      else left.push(message);
+      if (next === undefined) return sent;
+      const reply = await rpc(SAY_CHANNEL, sayPayload(next));
+      if (!reply.ok) return sent;
+      sent += 1;
+      try {
+        const now = readOutbox();
+        const left = now.filter((message) => message.id !== next.id);
+        if (left.length !== now.length) writeOutbox(left);
+      } catch (error) {
+        console.error(`[kantus] ${messageOf(error)}`);
+        return sent;
+      }
     }
-    if (sent > 0) writeOutbox(left);
-    return sent;
   }
 
   function flushOutbox(): Promise<number> {
@@ -605,6 +621,16 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
       if (statusNow().attached) {
         // Older words kept while the studio was closed go first, so the order she said them in is kept.
         await flushOutbox();
+        if (outboxWaiting()) {
+          // NB-6: the studio did not take all the older words, so these wait behind them instead of overtaking them.
+          const behind = queueSay(message);
+          if (!behind.ok) return behind.receipt;
+          return {
+            ok: true,
+            summary: "Older words still wait in the outbox, so yours wait behind them; they reach the studio when it takes them.",
+            data: { refs: [behind.id], queued: true },
+          };
+        }
         const reply = await rpc(SAY_CHANNEL, sayPayload(message));
         if (reply.ok) {
           const ref = typeof reply.data["ref"] === "string" && reply.data["ref"] !== "" ? reply.data["ref"] : randomUUID();
