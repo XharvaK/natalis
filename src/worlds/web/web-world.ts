@@ -367,6 +367,21 @@ function checkSaveAs(value: unknown): Checked<SaveAs | undefined> {
 }
 
 /** The tool's arguments, checked. Every field is validated here; the body never guesses at a missing one. */
+/**
+ * F3: models often send the json object as JSON text. A string that holds a JSON object or array is sent as that value;
+ * any other string is sent as one JSON string.
+ */
+function jsonValue(json: unknown): unknown {
+  if (typeof json !== "string") return json;
+  const text = json.trim();
+  if (!(text.startsWith("{") && text.endsWith("}")) && !(text.startsWith("[") && text.endsWith("]"))) return json;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return json;
+  }
+}
+
 export function checkArgs(args: Record<string, unknown>): Checked<Asked> {
   for (const key of Object.keys(args)) {
     if (!TOOL_FIELDS.includes(key)) return bad(`Unknown field "${key}". Allowed: ${TOOL_FIELDS.join(", ")}.`);
@@ -394,7 +409,7 @@ export function checkArgs(args: Record<string, unknown>): Checked<Asked> {
   if (json !== undefined && body !== undefined) return bad("Give json or body, not both.");
   let bodyText: string | undefined;
   if (json !== undefined) {
-    bodyText = JSON.stringify(json);
+    bodyText = JSON.stringify(jsonValue(json));
     if (bodyText === undefined) return bad("json must be a JSON value.");
   } else if (body !== undefined) {
     if (typeof body !== "string") return bad("body is text.");
@@ -817,7 +832,7 @@ export function createWebWorld(options: WebWorldOptions): World {
           headers: { type: "object", additionalProperties: { type: "string" }, description: `Up to ${HEADERS_MAX} headers.` },
           json: {
             description:
-              'A JSON body, for POST, PUT, PATCH or DELETE: the value itself, such as {"post_id": 1, "body": "text"}, sent as application/json. A string here is sent as one JSON string, not read as JSON; JSON text you already wrote goes in body.',
+              'A JSON body, for POST, PUT, PATCH or DELETE: the value itself, such as {"post_id": 1, "body": "text"}, sent as application/json. A string that holds a JSON object or array is sent as that object or array; any other string is sent as one JSON string.',
           },
           body: { type: "string", description: `A text body, up to ${REQUEST_BODY_MAX / 1024} KiB.` },
           auth: {
