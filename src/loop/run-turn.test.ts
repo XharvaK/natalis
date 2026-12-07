@@ -159,6 +159,21 @@ describe("runTurn: the two-turn tool loop", () => {
     });
   });
 
+  it("tells the model the river row of each receipt, so a fact can cite what a tool returned", async () => {
+    const { input, model, river } = await setup({
+      steps: [
+        reply({ toolCalls: [call("read_note", { path: "people/mara.md" }, "c1")] }),
+        reply({ toolCalls: [call(END_TURN, {}, "c2")] }),
+      ],
+    });
+    await runTurn(input);
+    const receipt = rowsOf(river).find((row) => row.kind === "receipt" && row.data?.["callId"] === "c1");
+    const shown = JSON.parse(toolMessages(model.requests[1]?.messages ?? [])[0]?.content ?? "{}");
+    expect(receipt?.seq).toBeGreaterThan(0);
+    expect(shown.row).toBe(receipt?.seq);
+    expect(shown).toMatchObject({ ok: true });
+  });
+
   it("records the model, its effort and the tokens the provider reported on the turn's end row", async () => {
     const { input, river } = await setup({
       effort: "high",
@@ -930,6 +945,8 @@ describe("runTurn: shortening older results", () => {
     expect(short).toMatchObject({ ok: true, summary: "A long page." });
     expect(short.shortened).toMatch(/^This result was shortened to keep this turn small: it was \d+ characters\. Call the tool again/);
     expect(String(short.dataStart).length).toBeLessThanOrEqual(2048);
+    const firstReceipt = rowsOf(river).find((r) => r.kind === "receipt");
+    expect(short.row).toBe(firstReceipt?.seq);
     expect(result.endedBy).toBe("end_turn");
     expect(rowsOf(river).find((r) => r.kind === "turn" && r.data?.["phase"] === "end")?.data?.["shortenedResults"]).toBe(2);
   });

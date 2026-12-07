@@ -414,6 +414,40 @@ describe("facts: cited rows through the runtime", () => {
       await entity.stop();
     }
   });
+
+  it("stores a fact citing the row of a receipt the model was shown in the same turn", async () => {
+    const runtimeDir = join(root, "runtime-receipt-row");
+    let shownRow: unknown;
+    const model = new ScriptedModel([
+      reply({ toolCalls: [call("list_notes", {}, "look")] }),
+      (request) => {
+        const tool = request.messages.find((message) => message.role === "tool");
+        shownRow = tool?.role === "tool" ? JSON.parse(tool.content).row : undefined;
+        return reply({
+          toolCalls: [call("record_fact", { text: "My notebook was listed this turn.", seqs: [shownRow] }, "fact-receipt")],
+        });
+      },
+      reply({ toolCalls: [call("end_turn")] }),
+    ]);
+    const entity = await openEntity({ dir: runtimeDir, config: CONFIG, model, worlds: [createCliWorld({ onSay: () => {} })] });
+    opened.push(entity);
+    try {
+      entity.river.append({ thread: "discord:room:quay", kind: "event", source: "outside", actor: "mara", text: "What is in your notebook?" });
+
+      await (entity as unknown as { takeTurn(thread: string): Promise<void> }).takeTurn("discord:room:quay");
+
+      const listed = entity.river
+        .read({ thread: "discord:room:quay", kinds: ["receipt"], limit: 100 })
+        .find((row) => row.data?.["callId"] === "look");
+      expect(shownRow).toBe(listed?.seq);
+      const recorded = entity.river
+        .read({ thread: "discord:room:quay", kinds: ["receipt"], limit: 100 })
+        .find((row) => row.data?.["callId"] === "fact-receipt");
+      expect(recorded?.data?.["ok"]).toBe(true);
+    } finally {
+      await entity.stop();
+    }
+  });
 });
 
 describe("facts: closing a private fact through the runtime", () => {
