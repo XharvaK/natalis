@@ -190,9 +190,7 @@ export async function runTurnWithMessages(input: RunTurnInput): Promise<RunTurnO
   let shortenedResults = 0;
 
   const purposeData = input.purpose === undefined || input.purpose === "live" ? {} : { purpose: input.purpose };
-  const write = (row: Omit<RiverRowInput, "thread" | "atMs">): void => {
-    river.append({ ...row, thread, atMs: nowMs() });
-  };
+  const write = (row: Omit<RiverRowInput, "thread" | "atMs">): number => river.append({ ...row, thread, atMs: nowMs() }).seq;
 
   const execute = async (call: ToolCall): Promise<Receipt> => {
     const parsed = parseArguments(call.arguments);
@@ -250,7 +248,7 @@ export async function runTurnWithMessages(input: RunTurnInput): Promise<RunTurnO
     // Pictures never go into the record or the tool message: only the model sees them, on the next call.
     const { images, ...receipt } = held ?? (await execute(call));
     if (images !== undefined) pictures.push(...images);
-    write({
+    const row = write({
       kind: "receipt",
       source: "body",
       text: receipt.summary,
@@ -265,8 +263,9 @@ export async function runTurnWithMessages(input: RunTurnInput): Promise<RunTurnO
       },
     });
     receipts.push({ tool: call.name, receipt });
-    const content = JSON.stringify(receipt);
-    results.push({ index: messages.length, round: modelCalls, receipt, chars: content.length, short: false });
+    // F2: the receipt's river row comes first, so a fact can cite what a tool returned.
+    const content = JSON.stringify({ row, ...receipt });
+    results.push({ index: messages.length, round: modelCalls, row, receipt, chars: content.length, short: false });
     messages.push({ role: "tool", toolCallId: call.id, content });
     return receipt;
   };
@@ -324,7 +323,7 @@ export async function runTurnWithMessages(input: RunTurnInput): Promise<RunTurnO
       if (result.chars <= RECEIPT_KEPT_BYTES + SHORTEN_MARGIN_CHARS) continue;
       const message = messages[result.index];
       if (message?.role !== "tool") continue;
-      messages[result.index] = { ...message, content: shortenedReceipt(result.receipt, result.chars) };
+      messages[result.index] = { ...message, content: shortenedReceipt(result.row, result.receipt, result.chars) };
       result.short = true;
       shortenedResults += 1;
     }
@@ -590,13 +589,14 @@ export function addTokens(sum: TokenCount | undefined, counted: TokenCount): Tok
 }
 
 /** One tool message of the turn: where it sits, the model call whose reply asked for it, and whether it is shortened. */
-type ToolResult = { index: number; round: number; receipt: Omit<Receipt, "images">; chars: number; short: boolean };
+type ToolResult = { index: number; round: number; row: number; receipt: Omit<Receipt, "images">; chars: number; short: boolean };
 
 /** A result shortened to its summary and the start of its data, and a line saying so. */
-function shortenedReceipt(receipt: Omit<Receipt, "images">, chars: number): string {
+function shortenedReceipt(row: number, receipt: Omit<Receipt, "images">, chars: number): string {
   const { data, ...rest } = receipt;
   const json = data === undefined ? undefined : JSON.stringify(data);
   return JSON.stringify({
+    row,
     ...rest,
     ...(json === undefined ? {} : { dataStart: clipBytes(json, RECEIPT_KEPT_BYTES) }),
     shortened: `This result was shortened to keep this turn small: it was ${chars} characters. Call the tool again to see all of it.`,

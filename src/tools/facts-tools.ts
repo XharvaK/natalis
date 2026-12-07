@@ -25,7 +25,7 @@ const recordFact = (facts: FactStore, options: FactsToolOptions): Tool => ({
   spec: {
     name: "record_fact",
     description:
-      "Record a fact in your own words, and cite the river rows it came from. Only your words and those row numbers are stored. The rows must exist, must not be forgotten, and must be shown in this thread. Closing an old fact is close_fact's job; a fact you record is not edited later.",
+      "Record a fact in your own words, and cite the river rows it came from. A tool result's row is the 'row' number at its start. Only your words and those row numbers are stored. The rows must exist, must not be forgotten, and must be shown in this thread. Closing an old fact is close_fact's job; a fact you record is not edited later.",
     parameters: {
       type: "object",
       properties: {
