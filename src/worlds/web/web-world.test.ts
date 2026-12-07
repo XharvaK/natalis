@@ -362,12 +362,22 @@ describe("writes", () => {
     expect(new TextDecoder().decode(calls[0]!.body)).toBe('{"name":"lamp"}');
   });
 
-  it("sends a string json as one JSON string, and its spec says so and where JSON text goes", async () => {
-    await run({ url: "https://example.org/items", method: "POST", json: '{"name":"lamp"}' });
-    expect(new TextDecoder().decode(calls[0]!.body)).toBe(JSON.stringify('{"name":"lamp"}'));
+  it("sends a json string that holds a JSON object or array as that value, since models often send the object as text", async () => {
+    await run({ url: "https://example.org/items", method: "POST", json: '{"post_id": 1, "body": "lamp"}' });
+    await run({ url: "https://example.org/items", method: "POST", json: ' [1, 2] ' });
+    expect(new TextDecoder().decode(calls[0]!.body)).toBe('{"post_id":1,"body":"lamp"}');
+    expect(calls[0]!.headers["content-type"]).toBe("application/json");
+    expect(new TextDecoder().decode(calls[1]!.body)).toBe("[1,2]");
+  });
+
+  it("still sends a json string that is not a JSON object or array as one JSON string, and its spec says which is which", async () => {
+    await run({ url: "https://example.org/items", method: "POST", json: "lamp" });
+    await run({ url: "https://example.org/items", method: "POST", json: '{"name": broken' });
+    expect(new TextDecoder().decode(calls[0]!.body)).toBe(JSON.stringify("lamp"));
+    expect(new TextDecoder().decode(calls[1]!.body)).toBe(JSON.stringify('{"name": broken'));
     const spec = world.tools().find((tool) => tool.spec.name === "web_request")?.spec;
     const json = (spec?.parameters["properties"] as Record<string, { description?: string }> | undefined)?.["json"];
-    expect(json?.description).toContain("A string here is sent as one JSON string, not read as JSON; JSON text you already wrote goes in body.");
+    expect(json?.description).toContain("A string that holds a JSON object or array is sent as that object or array");
   });
 
   it("reads web.json fresh on each request, so an edit needs no restart", async () => {
