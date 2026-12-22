@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ACT_PREFIXES, BODY_LIMIT, capabilityPath, CAPABILITY_PATH_PATTERN, isActOp, isAnalyzeOp, isReadOp, KANTUS_PLACE, KANTUS_WORLD_ID,
-  LARGE_BODY_LIMIT, MIN_TOKEN_BYTES, overviewPath, tokenProblem, tokensEqual, WireError,
+  LARGE_BODY_LIMIT, mayActWhileRecording, MIN_TOKEN_BYTES, overviewPath, tokenProblem, tokensEqual, WireError,
 } from "./wire.js";
 
 /** Throws the WireError the studio would answer with, and returns its status and code. */
@@ -14,6 +14,44 @@ function refusal(fn: () => unknown): { status: number; code: string } {
   }
   throw new Error("expected a refusal");
 }
+
+// Every command Kantus offers its musician, by the tool Kantus's own sheets (Commands/*.md) name for it.
+const KANTUS_READS = [
+  "arrange.getState", "automation.getTrackMode", "chord.list", "comment.list", "compose.getRecipe", "job.list",
+  "job.status", "kantus.smart.list", "library.health", "library.listPatches", "live.status", "marker.list", "midi.list",
+  "plugin.list", "plugin.listCatalog", "plugin.listParams", "plugin.listPresets", "punch.get", "region.read",
+  "rehearse.status", "render.status", "section.list", "session.arrangementSheet", "session.scoreSheet", "snapshot.list",
+  "state.get", "state.summary", "tool.get",
+];
+const KANTUS_ANALYSES = [
+  "analysis.evaluate", "analysis.lintScore", "analysis.masking", "analysis.measure", "analysis.measureEdit",
+  "analysis.renderEvidence", "ui.screenshot",
+];
+const KANTUS_ACTS = [
+  "arrange.setDragMode", "arrange.setSnap", "audio.extractTempoAndChords", "audio.humToBand", "audio.songSketch",
+  "audio.toMidi", "automation.addPoint", "automation.clear", "automation.convertScope", "automation.regionSetPoints",
+  "automation.setTrackMode", "batch.apply", "chord.add", "chord.remove", "chord.set", "clip.convertAliasToReal",
+  "clip.createAlias", "clip.createAudio", "clip.createMidi", "clip.delete", "clip.move", "clip.split", "clip.trim",
+  "comment.add", "comment.delete", "comment.reopen", "comment.reply", "comment.resolve", "compose.automationShape",
+  "compose.detachRecipe", "compose.drumGrid", "compose.euclid", "compose.progression", "compose.seq",
+  "compose.updateRecipe", "cycle.set", "cycle.toggle", "history.redo", "history.undo", "job.cancel", "kantus.chord.detect",
+  "kantus.library.saveChannelStrip", "kantus.library.savePatch", "kantus.pattern.create", "kantus.pattern.setRow",
+  "kantus.pattern.setStep", "kantus.pattern.toMidi", "kantus.project.saveAsTemplate", "kantus.smart.map",
+  "kantus.smart.set", "kantus.tempo.analyze", "kantus.track.stack.create", "kantus.track.stack.flatten",
+  "library.loadPatch", "live.arrange", "live.band", "live.create", "live.freeze", "live.jam", "live.jamKeep",
+  "live.keepLast", "live.sectionStyle", "live.set", "live.toMidi", "live.write", "marker.add", "marker.cycleToMarker",
+  "marker.gotoByNumber", "marker.gotoNext", "marker.gotoPrevious", "marker.move", "marker.remove", "marker.rename",
+  "marker.resize", "marker.setColor", "marker.setLaneVisible", "marker.setNotes", "midi.addNotes", "midi.clean",
+  "midi.quantize", "midi.removeNotes", "midi.transpose", "mixer.set", "mixer.setDimSolo", "mixer.setTrim", "plugin.bypass",
+  "plugin.insert", "plugin.ir.load", "plugin.loadPreset", "plugin.outputs.add", "plugin.outputs.remove", "plugin.remove",
+  "plugin.setParams", "plugin.sidechain.clear", "plugin.sidechain.set", "project.save", "punch.setAllowQuickPunchIn",
+  "record.captureLastTake", "region.rename", "region.setFades", "region.setGain", "region.setLoop", "region.setMidiParams",
+  "region.setMute", "region.setTranspose", "rehearse.keep", "rehearse.start", "render.cancel", "render.export",
+  "section.copy", "section.delete", "section.double", "section.insert", "section.move", "section.split", "snapshot.delete",
+  "snapshot.recall", "snapshot.save", "snapshot.toggleAb", "tempo.add", "tempo.remove", "tempo.set", "tempo.signatureAdd",
+  "tool.set", "track.create", "track.delete", "track.rename", "track.setColor", "transport.play", "transport.setPosition",
+  "transport.stop", "ui.clearHighlight", "ui.highlight",
+];
 
 const TOKEN = ["studio", "token", "0123456789abcdef", "more"].join("-");
 
@@ -86,26 +124,23 @@ describe("Capabilities paths", () => {
 
 describe("the studio's operations", () => {
   it("sorts every op into the group whose tool runs it", () => {
-    for (const op of ["state.get", "state.summary", "session.arrangementSheet", "session.scoreSheet", "player.inspectRegion",
-      "player.listStyles", "library.listPatches", "plugin.listCatalog", "plugin.listParams", "plugin.listPresets", "region.read",
-      "midi.list", "chord.list", "marker.list", "comment.list", "automation.getTrackMode", "snapshot.list", "render.status",
-      "arrange.getState", "tool.get"]) {
-      expect([op, isReadOp(op)]).toEqual([op, true]);
-    }
-    for (const op of ["analysis.measure", "analysis.measureEdit", "analysis.evaluate", "analysis.lintScore", "analysis.masking",
-      "analysis.renderEvidence", "ui.screenshot"]) {
-      expect([op, isAnalyzeOp(op)]).toEqual([op, true]);
-    }
-    for (const op of ["batch.apply", "snapshot.capture", "player.play", "library.loadPatch", "compose.section", "midi.write",
-      "track.setVolume", "clip.trim", "region.rename", "plugin.open", "mixer.setTrim", "automation.write", "transport.start",
-      "cycle.set", "marker.add", "comment.add", "ui.highlight", "history.undo", "render.export", "project.save"]) {
-      expect([op, isActOp(op)]).toEqual([op, true]);
-    }
+    for (const op of KANTUS_READS) expect([op, isReadOp(op), isAnalyzeOp(op), isActOp(op)]).toEqual([op, true, false, false]);
+    for (const op of KANTUS_ANALYSES) expect([op, isReadOp(op), isAnalyzeOp(op), isActOp(op)]).toEqual([op, false, true, false]);
+    for (const op of KANTUS_ACTS) expect([op, isReadOp(op), isAnalyzeOp(op), isActOp(op)]).toEqual([op, false, false, true]);
     expect(ACT_PREFIXES.every((prefix) => prefix.endsWith("."))).toBe(true);
-    expect(isReadOp("transport.start")).toBe(false);
-    expect(isActOp("state.get")).toBe(false);
-    expect(isActOp("analysis.masking")).toBe(false);
     expect(isActOp("transport.")).toBe(false);
     expect(isActOp("unknown.op")).toBe(false);
+  });
+
+  it("keeps out what swaps the whole song, reads its raw file, or sets up the summoner's computer", () => {
+    for (const op of ["session.checkout", "session.commit", "session.setAudioThreads", "kantus.project.newFromTemplate",
+      "kantus.midiLearn.arm", "schema.list", "command.list"]) {
+      expect([op, isReadOp(op), isAnalyzeOp(op), isActOp(op)]).toEqual([op, false, false, false]);
+    }
+  });
+
+  it("lets only what stops or keeps a recording run while one is made", () => {
+    for (const op of ["rehearse.keep", "transport.stop", "job.cancel", "render.cancel"]) expect([op, mayActWhileRecording(op)]).toEqual([op, true]);
+    for (const op of ["transport.play", "live.write", "history.undo", "track.delete"]) expect([op, mayActWhileRecording(op)]).toEqual([op, false]);
   });
 });

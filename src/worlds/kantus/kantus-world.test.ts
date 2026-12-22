@@ -410,7 +410,7 @@ describe("the studio tools", () => {
     const read = await toolOf(world, "kantus_read").run({ op: "state.get" }, CONTEXT);
     expect(read).toMatchObject({ ok: true, data: { op: "state.get", bpm: 84 } });
 
-    const wrong = await toolOf(world, "kantus_read").run({ op: "transport.start" }, CONTEXT);
+    const wrong = await toolOf(world, "kantus_read").run({ op: "transport.play" }, CONTEXT);
     expect(wrong).toMatchObject({ ok: false, refused: { code: "unknown_op" } });
     expect(toolOf(world, "kantus_read").spec.effect).toBe("read");
   });
@@ -447,18 +447,30 @@ describe("the studio tools", () => {
     expect(act.spec.effect).toBe("write");
 
     link.statusValue = { attached: true, mode: "RO" };
-    expect(await act.run({ op: "transport.start" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "read_only" } });
+    expect(await act.run({ op: "transport.play" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "read_only" } });
     link.statusValue = { attached: true, mode: "STOP" };
-    expect(await act.run({ op: "transport.start" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "studio_stopped" } });
+    expect(await act.run({ op: "transport.play" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "studio_stopped" } });
     link.statusValue = { attached: true, mode: "RW", transport: "recording" };
-    expect(await act.run({ op: "transport.start" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "recording" } });
+    expect(await act.run({ op: "transport.play" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "recording" } });
     expect(link.sent.filter((item) => item.channel === "command")).toEqual([]);
+    link.handlers.set("command", (payload) => ({ ok: true, data: { op: payload["op"], applied: true } }));
+    expect(await act.run({ op: "rehearse.keep" }, CONTEXT)).toMatchObject({ ok: true, data: { op: "rehearse.keep" } });
 
     link.statusValue = { attached: true, mode: "RW", transport: "idle" };
-    link.handlers.set("command", (payload) => ({ ok: true, data: { op: payload["op"], applied: true } }));
-    const done = await act.run({ op: "transport.start" }, CONTEXT);
-    expect(done).toMatchObject({ ok: true, data: { op: "transport.start", applied: true } });
+    const done = await act.run({ op: "live.write", params: { trackId: "7", section: "Chorus" } }, CONTEXT);
+    expect(done).toMatchObject({ ok: true, data: { op: "live.write", applied: true } });
     expect(await act.run({ op: "state.get" }, CONTEXT)).toMatchObject({ ok: false, refused: { code: "unknown_op" } });
+  });
+
+  it("names the tool that takes an op, and else the sheets that list them", async () => {
+    const { world, link } = await started();
+    link.statusValue = { attached: true, mode: "RW", transport: "idle" };
+    const reasonOf = async (tool: string, op: string) => (await toolOf(world, tool).run({ op }, CONTEXT)).refused?.reason ?? "";
+
+    expect(await reasonOf("kantus_act", "live.status")).toContain("kantus_read");
+    expect(await reasonOf("kantus_read", "live.write")).toContain("kantus_act");
+    expect(await reasonOf("kantus_read", "analysis.masking")).toContain("kantus_analyze");
+    expect(await reasonOf("kantus_act", "theory.resolve")).toContain("Commands/INDEX.md");
   });
 
   it("asks the summoner and reports the answer", async () => {
