@@ -86,11 +86,14 @@ export function overviewPath(value: unknown): string {
 // ---------------------------------------------------------------------------------------------------
 // The studio's operations, in the three groups the tools offer.
 
+// Kantus writes the same lists into its sheets, Commands/INDEX.md and a page for each group, from the commands it has.
+
 /** The read-only CommandService ops kantus_read may run. */
 export const READ_OPS: ReadonlySet<string> = new Set([
-  "state.get", "state.summary", "session.arrangementSheet", "session.scoreSheet", "player.inspectRegion", "player.listStyles",
-  "library.listPatches", "plugin.listCatalog", "plugin.listParams", "plugin.listPresets", "region.read", "midi.list", "chord.list",
-  "marker.list", "comment.list", "automation.getTrackMode", "snapshot.list", "render.status", "arrange.getState", "tool.get",
+  "state.get", "state.summary", "session.arrangementSheet", "session.scoreSheet", "live.status", "section.list", "marker.list",
+  "chord.list", "region.read", "midi.list", "library.listPatches", "library.health", "plugin.list", "plugin.listCatalog",
+  "plugin.listParams", "plugin.listPresets", "kantus.smart.list", "compose.getRecipe", "automation.getTrackMode", "comment.list",
+  "snapshot.list", "rehearse.status", "punch.get", "job.status", "job.list", "render.status", "arrange.getState", "tool.get",
 ]);
 
 /** The quantitative and visual ops kantus_analyze may run: safe to repeat, so a lost answer may be asked for again. */
@@ -101,14 +104,25 @@ export const ANALYZE_OPS: ReadonlySet<string> = new Set([
 
 /** The mutating CommandService ops kantus_act may run, by name. */
 export const ACT_OPS: ReadonlySet<string> = new Set([
-  "batch.apply", "library.loadPatch", "ui.highlight", "render.export", "project.save",
+  "batch.apply", "library.loadPatch", "ui.highlight", "ui.clearHighlight", "render.export", "render.cancel", "job.cancel",
+  "project.save", "record.captureLastTake", "punch.setAllowQuickPunchIn", "tool.set", "arrange.setDragMode", "arrange.setSnap",
+  "kantus.chord.detect", "kantus.tempo.analyze", "kantus.library.savePatch", "kantus.library.saveChannelStrip",
+  "kantus.project.saveAsTemplate",
 ]);
 
 /** The mutating CommandService ops kantus_act may run, by the group they belong to. */
 export const ACT_PREFIXES: readonly string[] = [
-  "snapshot.", "player.", "compose.", "midi.", "track.", "clip.", "region.", "plugin.", "mixer.", "automation.", "transport.",
-  "cycle.", "marker.", "comment.", "history.",
+  "live.", "section.", "marker.", "chord.", "tempo.", "rehearse.", "audio.", "snapshot.", "compose.", "midi.", "track.", "clip.",
+  "region.", "plugin.", "mixer.", "automation.", "transport.", "cycle.", "comment.", "history.", "kantus.pattern.", "kantus.smart.",
+  "kantus.track.",
 ];
+
+/** The mutating ops that may run while the summoner records: they stop something, or keep what was just recorded. */
+const WHILE_RECORDING: ReadonlySet<string> = new Set(["rehearse.keep", "transport.stop", "job.cancel", "render.cancel"]);
+
+export function mayActWhileRecording(op: string): boolean {
+  return WHILE_RECORDING.has(op);
+}
 
 export function isReadOp(op: string): boolean {
   return READ_OPS.has(op);

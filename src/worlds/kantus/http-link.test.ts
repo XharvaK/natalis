@@ -233,7 +233,7 @@ describe("kantus HTTP/NDJSON StudioLink server", () => {
     await client!.nextLine((f) => f["type"] === "handshake");
 
     // In RO, mutating act refuses locally on the world side before sending an RPC.
-    expect(await toolOf(live, "kantus_act").run({ op: "transport.start" }, CONTEXT))
+    expect(await toolOf(live, "kantus_act").run({ op: "transport.play" }, CONTEXT))
       .toMatchObject({ ok: false, refused: { code: "read_only" } });
 
     expect((await postJson(port, "/kantus/mode", { mode: "RW" })).status).toBe(200);
@@ -264,7 +264,7 @@ describe("kantus HTTP/NDJSON StudioLink server", () => {
     expect(await askRun).toMatchObject({ ok: true, data: { answer: "Deny" } });
 
     // POST /kantus/stop sets STOP mode and aborts an in-flight RPC.
-    const pendingAct = toolOf(live, "kantus_act").run({ op: "player.jam" }, CONTEXT);
+    const pendingAct = toolOf(live, "kantus_act").run({ op: "live.jam", params: { on: true } }, CONTEXT);
     await client!.nextLine((f) => f["type"] === "rpc");
     expect((await postJson(port, "/kantus/stop", {})).status).toBe(200);
     expect(await pendingAct).toMatchObject({ ok: false, refused: { code: "stopped" } });

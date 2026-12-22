@@ -15,7 +15,7 @@ import { KANTUS_FOLDER, MAX_READ_LINES, openCapabilities, type CapabilitiesStore
 import { KANTUS_DEFAULT_HOST, KANTUS_DEFAULT_PORT } from "./file.js";
 import { createKantusHttpLink, type KantusHttpLink } from "./http-link.js";
 import {
-  isActOp, isAnalyzeOp, isReadOp, KANTUS_PLACE, KANTUS_WORLD_ID, LARGE_BODY_LIMIT, MIN_TOKEN_BYTES, tokenProblem,
+  isActOp, isAnalyzeOp, isReadOp, KANTUS_PLACE, KANTUS_WORLD_ID, LARGE_BODY_LIMIT, mayActWhileRecording, MIN_TOKEN_BYTES, tokenProblem,
   type StudioEvent, type StudioLink, type StudioReply, type StudioStatus,
 } from "./wire.js";
 
@@ -419,11 +419,20 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
     };
   }
 
+  /** An op the tool does not run: name the tool that does, or else the sheets that list every op. */
+  function unknownOp(op: unknown): Receipt {
+    const right = typeof op !== "string" ? null
+      : isReadOp(op) ? "kantus_read" : isAnalyzeOp(op) ? "kantus_analyze" : isActOp(op) ? "kantus_act" : null;
+    return refused("unknown_op", right === null
+      ? "The studio has no such op for you. Commands/INDEX.md lists every op (kantus_cap_read)."
+      : `${String(op)} runs with ${right}.`);
+  }
+
   async function studioRead(args: Record<string, unknown>): Promise<Receipt> {
     if (!statusNow().attached) return detached();
     const op = args["op"];
     if (typeof op !== "string" || !isReadOp(op)) {
-      return refused("unknown_op", "That is not a read-only studio op. kantus_read runs state.get, state.summary, session.arrangementSheet, session.scoreSheet, player.inspectRegion, player.listStyles, library.listPatches, plugin.listCatalog, plugin.listParams, plugin.listPresets, region.read, midi.list, chord.list, marker.list, comment.list, automation.getTrackMode, snapshot.list, render.status, arrange.getState and tool.get.");
+      return unknownOp(op);
     }
     const params = args["params"];
     if (params !== undefined && recordOf(params) === undefined) return refused("bad_args", "params must be an object.");
@@ -436,7 +445,7 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
     if (!statusNow().attached) return detached();
     const op = args["op"];
     if (typeof op !== "string" || !isAnalyzeOp(op)) {
-      return refused("unknown_op", "That is not an analysis op. kantus_analyze runs analysis.measure, analysis.measureEdit, analysis.evaluate, analysis.lintScore, analysis.masking, analysis.renderEvidence and ui.screenshot.");
+      return unknownOp(op);
     }
     const params = args["params"];
     if (params !== undefined && recordOf(params) === undefined) return refused("bad_args", "params must be an object.");
@@ -499,11 +508,11 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
     if (!status.attached) return detached();
     if (status.mode === "RO") return refused("read_only", "The studio is in RO mode, so nothing was changed. Reads and analyses still run.");
     if (status.mode === "STOP") return refused("studio_stopped", "The studio's STOP is on, so nothing was changed.");
-    if (status.transport === "recording") return refused("recording", "The transport is recording, so nothing was changed.");
     const op = args["op"];
-    if (typeof op !== "string" || !isActOp(op)) {
-      return refused("unknown_op", "That is not a mutating studio op. kantus_act runs batch.apply, the snapshot, player, compose, midi, track, clip, region, plugin, mixer, automation, transport, cycle, marker and comment groups, library.loadPatch, ui.highlight, history.*, render.export and project.save.");
+    if (status.transport === "recording" && !(typeof op === "string" && mayActWhileRecording(op))) {
+      return refused("recording", "The transport is recording, so nothing was changed.");
     }
+    if (typeof op !== "string" || !isActOp(op)) return unknownOp(op);
     const params = args["params"];
     if (params !== undefined && recordOf(params) === undefined) return refused("bad_args", "params must be an object.");
     const reply = await rpc(COMMAND_CHANNEL, { op, params: params ?? {} });
@@ -679,13 +688,15 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
       return [
         tool(
           "kantus_cap_read",
-          "Read a synced Capabilities/ sheet from this host: a craft sheet, a playbook, a content index, a plugin overview. " +
+          "Read a synced Capabilities/ sheet from this host. Commands/INDEX.md lists every op of the studio, and the page of a group " +
+            "has the fields of each op: read it before you use an op for the first time. World/Skills/ says how to go about the usual " +
+            "jobs. There are also craft sheets, playbooks, a content index and plugin overviews. " +
             `It works while Kantus.exe is closed. Give a relative path and, for one word or phrase, a query; or read a block with ` +
             `offsetLine and maxLines (at most ${MAX_READ_LINES} lines a call, and the answer says where the next block starts).`,
           {
             type: "object",
             properties: {
-              path: { type: "string", description: "The sheet's path inside Capabilities/, such as Craft/Groove_And_Pocket.md." },
+              path: { type: "string", description: "The sheet's path inside Capabilities/, such as Commands/INDEX.md." },
               query: { type: "string", description: "Find the lines that hold this text, without case. Do not combine with offsetLine." },
               offsetLine: { type: "number", description: "The 1-based line to start at." },
               maxLines: { type: "number", description: "How many lines to read, at most 250." },
@@ -712,12 +723,12 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
         ),
         tool(
           "kantus_read",
-          "Read the studio's own state: the project and the session sheets, a region, the patches and plugin catalogues, tracks' " +
-            "automation mode, markers, comments, snapshots and render status. Read-only ops only. While Kantus.exe is closed it refuses, and the cached Capabilities/ sheets are still readable.",
+          "Read the studio's own state: the project and the session sheets, Magenta and its players, sections and markers, chords, a " +
+            "region, the patches and plugin catalogues, comments, snapshots, and how a background job is doing. Read-only ops only. While Kantus.exe is closed it refuses, and the cached Capabilities/ sheets are still readable.",
           {
             type: "object",
             properties: {
-              op: { type: "string", description: "A read-only CommandService op, such as state.get or session.scoreSheet." },
+              op: { type: "string", description: "A read-only CommandService op, such as state.summary or live.status." },
               params: { type: "object", description: "The op's own fields." },
             },
             required: ["op"],
@@ -742,13 +753,14 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
         ),
         tool(
           "kantus_act",
-          "Change something in the studio: play or stop the transport, load a patch, write MIDI, a clip, a region, a track, a " +
-            "plugin or a mix move, undo, export, save. It refuses while the studio is in RO, while its STOP is on, and while the " +
-            "transport is recording. Ask the summoner first with kantus_ask_owner when the change is not plainly wanted.",
+          "Change something in the studio: set up a band of Magenta players and have them write parts, move sections, set chords and " +
+            "tempo, turn a recording into notes, load a patch, write MIDI, mix, play or stop. It refuses while the studio is in RO, " +
+            "while its STOP is on, and while the transport is recording. All changes of one request are one undo for the summoner, and " +
+            "the studio itself asks before a recording is deleted, so do what was asked without asking again.",
           {
             type: "object",
             properties: {
-              op: { type: "string", description: "A mutating CommandService op, such as transport.start or mixer.setTrim." },
+              op: { type: "string", description: "A mutating CommandService op, such as live.write or mixer.setTrim." },
               params: { type: "object", description: "The op's own fields." },
             },
             required: ["op"],
@@ -759,7 +771,7 @@ export function createKantusWorld(options: KantusWorldOptions): KantusWorld {
         tool(
           "kantus_ask_owner",
           "Ask your summoner a question in the studio's composer pane, with up to four short choices, and wait for the answer. " +
-            "Use it before a change that cannot be undone, or when only they know what they want.",
+            "Use it when only they know what they want, never to confirm what they just asked for.",
           {
             type: "object",
             properties: {
